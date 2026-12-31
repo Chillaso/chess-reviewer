@@ -198,23 +198,25 @@ export function ReviewScreen({ game, review, level, engine, redo, notice, onLeve
       </div>
     )
   }
+  // Siempre dos botones, activos o no: así los de pasar jugada nunca cambian de sitio.
+  const canImprove = !!r?.bestUci && !isBest && r.cls !== 'forced'
+  const retrying = branch?.mode === 'retry'
   const actions = (
     <div className="actions">
-      {branch ? (
-        <>
-          <button className="primary" aria-label="Volver a la partida" onClick={leave}>Volver<span className="long"> a la partida</span></button>
-          {branch.mode === 'retry' && branch.index > 0 && wrong && <button className="ghost" onClick={() => setBranch({ ...branch, ucis: [], index: 0 })}><Icon name="retry" size={18} />Otra vez</button>}
-          {branch.mode === 'line' && branch.index < branch.ucis.length && <button className="ghost" onClick={next}>Seguir la línea</button>}
-          {branch.mode !== 'line' && step && r && !isBest && <button className="ghost" aria-pressed={showBest} onClick={() => setShowBest(!showBest)}><Icon name="star" size={18} />Mejor</button>}
-        </>
-      ) : ply > 0 && !isBest && r?.bestUci && r.cls !== 'forced' ? (
-        <>
-          <button className="ghost" aria-label="Ver la mejor" onClick={bestLine}><Icon name="star" size={18} /><span className="long">Ver la mejor</span><span className="short">Mejor</span></button>
-          {wrong && <button className="ghost" onClick={retry}><Icon name="retry" size={18} />Reintentar</button>}
-        </>
-      ) : null}
+      {branch
+        ? <button className="primary" aria-label="Volver a la partida" onClick={leave}><Icon name="back" size={18} />Volver<span className="long"> a la partida</span></button>
+        : <button className="ghost" aria-label="Ver la mejor" disabled={!canImprove} onClick={bestLine}>
+            <Icon name="star" size={18} /><span className="long">Ver la mejor</span><span className="short">Mejor</span>
+          </button>}
+      {branch && !retrying
+        ? <button className="ghost" aria-pressed={showBest} disabled={!canImprove} onClick={() => setShowBest(!showBest)}><Icon name="star" size={18} />Mejor</button>
+        : <button className="ghost" disabled={!wrong} onClick={branch ? () => setBranch({ ...branch, ucis: [], index: 0 }) : retry}><Icon name="retry" size={18} />Reintentar</button>}
     </div>
   )
+  const atStart = !branch && ply === 0
+  const atEnd = !branch && ply === moves.length
+  const first = <button className="end" onClick={() => go(0)} disabled={atStart} aria-label="Principio"><Icon name="first" /></button>
+  const last = <button className="end" onClick={() => go(moves.length)} disabled={atEnd} aria-label="Final"><Icon name="last" /></button>
   const top: Color = flipped ? 'w' : 'b'
   const white = Math.round(win)
 
@@ -279,11 +281,15 @@ export function ReviewScreen({ game, review, level, engine, redo, notice, onLeve
                 </div>
               </div>
               {actions}
-              {branch
-                ? <ol className="moves branch">{steps.map((s, i) => (
-                    <li key={i}><MoveButton move={s.move} review={s.review} current={branch.index === i + 1} onClick={() => setBranch({ ...branch, index: i + 1 })} number /></li>
-                  ))}</ol>
-                : <MoveList game={game} review={review} ply={ply} onSelect={go} />}
+              <div className="strip">
+                {first}
+                {branch
+                  ? <ol className="moves branch">{steps.map((s, i) => (
+                      <li key={i}><MoveButton move={s.move} review={s.review} current={branch.index === i + 1} onClick={() => setBranch({ ...branch, index: i + 1 })} number /></li>
+                    ))}</ol>
+                  : <MoveList game={game} review={review} ply={ply} onSelect={go} />}
+                {last}
+              </div>
               <Graph game={game} review={review} ply={basePly} onSelect={go} />
             </>
           )}
@@ -295,12 +301,12 @@ export function ReviewScreen({ game, review, level, engine, redo, notice, onLeve
       )}
 
       <footer className="controls">
-        {tab === 'moves' && actions}
-        <button className="end" onClick={() => go(0)} disabled={!branch && ply === 0} aria-label="Principio"><Icon name="first" /></button>
-        <button onClick={prev} disabled={!branch && ply === 0} aria-label="Anterior"><Icon name="prev" size={28} /></button>
-        <button className="go" onClick={() => { if (tab === 'report') setTab('moves'); next() }} aria-label="Siguiente"
-          disabled={branch ? branch.index >= branch.ucis.length : ply === moves.length}><Icon name="next" size={28} /></button>
-        <button className="end" onClick={() => go(moves.length)} disabled={!branch && ply === moves.length} aria-label="Final"><Icon name="last" /></button>
+        {actions}
+        {first}
+        <button className="step" onClick={prev} disabled={atStart} aria-label="Anterior"><Icon name="prev" size={28} /></button>
+        <button className="step go" onClick={() => { if (tab === 'report') setTab('moves'); next() }} aria-label="Siguiente"
+          disabled={branch ? branch.index >= branch.ucis.length : atEnd}><Icon name="next" size={28} /></button>
+        {last}
       </footer>
     </div>
   )
@@ -319,8 +325,12 @@ function MoveButton({ move, review, current, onClick, number }: { move: GameMove
 
 function MoveList({ game, review, ply, onSelect }: { game: Game; review: Review; ply: number; onSelect: (n: number) => void }) {
   const ref = useRef<HTMLOListElement>(null)
+  const lastMove = useRef(0)
   useEffect(() => {
     const list = ref.current
+    // Pasando jugadas deprisa, el desplazamiento suave se quedaría atrás.
+    const hurry = performance.now() - lastMove.current < 400
+    lastMove.current = performance.now()
     const el = list?.querySelector<HTMLElement>('[aria-current]')
     if (!list) return
     if (!el) { list.scrollTo({ top: 0, left: 0 }); return }
@@ -329,7 +339,7 @@ function MoveList({ game, review, ply, onSelect }: { game: Game; review: Review;
     list.scrollTo({
       left: list.scrollLeft + b.left - a.left - (a.width - b.width) / 2,
       top: list.scrollTop + b.top - a.top - (a.height - b.height) / 2,
-      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      behavior: hurry || matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     })
   }, [ply])
   const offset = game.moves[0].color === 'b' ? 1 : 0
