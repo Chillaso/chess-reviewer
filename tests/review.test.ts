@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parsePgn, splitPgn } from '../src/game'
-import { namesIn, parseShared } from '../src/chesscom'
+import { archives, monthGames, namesIn, parseShared } from '../src/chesscom'
 import { classByLoss, gameAccuracy, winPct } from '../src/scoring'
 import { makeOpenings, spanishName } from '../src/openings'
 import { exchange, sacrifice, winnable } from '../src/tactics'
@@ -42,6 +42,26 @@ describe('importar', () => {
   it('saca los nombres en otros idiomas', () => {
     expect(namesIn('Partie: jojo2go gegen RiCk_Prime_C137 - ')).toEqual(['jojo2go', 'RiCk_Prime_C137'])
     expect(namesIn('Guarda: jojo2go kontra RiCk_Prime -')).toEqual(['jojo2go', 'RiCk_Prime'])
+  })
+})
+
+describe('historial de chess.com', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+  const base = 'https://api.chess.com/pub/player/ana/games'
+  const reply = (status: number, body: unknown) => {
+    const f = vi.fn(async (_url: string, _o?: RequestInit) => new Response(JSON.stringify(body), { status }))
+    vi.stubGlobal('fetch', f)
+    return f
+  }
+  it('mira siempre el mes en curso aunque la lista vaya atrasada, y sin caché', async () => {
+    const f = reply(200, { archives: [`${base}/2026/11`, `${base}/2026/12`] })
+    expect(await archives('Ana', new Date('2027-01-01T10:00:00Z'))).toEqual([`${base}/2027/01`, `${base}/2026/12`, `${base}/2026/11`])
+    expect(await archives('Ana', new Date('2026-12-31T10:00:00Z'))).toEqual([`${base}/2026/12`, `${base}/2026/11`])
+    expect(f.mock.calls[0][1]).toEqual({ cache: 'no-store' })
+  })
+  it('un mes sin partidas todavía no es un error', async () => {
+    reply(404, {})
+    expect(await monthGames(`${base}/2027/01`)).toEqual([])
   })
 })
 

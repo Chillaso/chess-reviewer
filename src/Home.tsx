@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { archives, findByLink, lichessPgn, monthGames, parseShared, type RemoteGame } from './chesscom'
+import { archives, currentMonth, findByLink, lichessPgn, monthGames, parseShared, type RemoteGame } from './chesscom'
 import { splitPgn } from './game'
 import { LevelPicker } from './Options'
 import { loadSaved, type Saved, type Settings } from './store'
@@ -17,6 +17,8 @@ interface Props {
 const TIME: Record<string, string> = { bullet: 'Bala', blitz: 'Blitz', rapid: 'Rápida', daily: 'Diaria' }
 const DRAWS = ['agreed', 'repetition', 'stalemate', 'insufficient', '50move', 'timevsinsufficient']
 const PAGE = 20
+const RETRY = 30_000
+const RETRIES = 10
 
 export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Props) {
   const [user, setUser] = useState(settings.user)
@@ -31,6 +33,8 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
   const [saved] = useState(loadSaved)
   const file = useRef<HTMLInputElement>(null)
   const request = useRef(0)
+  // Última consulta: cuándo fue, cuántas partidas nuevas trajo y cuántas veces más se mira sola.
+  const [check, setCheck] = useState<{ at: number; fresh: number | null; left: number } | null>(null)
 
   const attempt = async (label: string, fn: () => Promise<void>) => {
     setBusy(label)
@@ -44,11 +48,43 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
     const list: RemoteGame[] = []
     while (rest.length && list.length < PAGE) list.push(...await monthGames(rest.shift()!))
     if (id !== request.current) return
+    const same = games && name.toLowerCase() === settings.user.toLowerCase()
+    const fresh = same ? countNew(list, games) : null
     setMonths(rest)
     setGames(list)
     setShown(PAGE)
+    // Solo se sigue mirando si se ha pedido actualizar y no había nada nuevo.
+    setCheck({ at: Date.now(), fresh, left: fresh === 0 ? RETRIES : 0 })
     onSettings({ ...settings, user: name })
   })
+  // Mira solo el mes en curso y añade lo nuevo, sin mover el resto de la lista.
+  const peek = async (left: number) => {
+    const id = request.current
+    let month: RemoteGame[] | null = null
+    try { month = await monthGames(currentMonth(settings.user)) } catch { /* se vuelve a intentar */ }
+    if (id !== request.current || !games) return
+    // Si falla, la hora sigue siendo la de la última respuesta buena.
+    if (!month) { setCheck((c) => c && { ...c, left }); return }
+    const have = new Set(games.map((g) => g.url))
+    const added = month.filter((g) => !have.has(g.url))
+    if (added.length) setGames((g) => [...added, ...(g ?? [])])
+    setCheck({ at: Date.now(), fresh: added.length, left: added.length ? 0 : left })
+  }
+  const latest = useRef(peek)
+  latest.current = peek
+  useEffect(() => {
+    if (!check?.left) return
+    const t = setTimeout(() => { void latest.current(document.hidden ? check.left : check.left - 1) }, RETRY)
+    return () => clearTimeout(t)
+  }, [check])
+  // Al volver de la aplicación de chess.com se mira otra vez.
+  const checkedAt = check?.at ?? 0
+  useEffect(() => {
+    const back = () => { if (!document.hidden && checkedAt && Date.now() - checkedAt > 10_000) void latest.current(RETRIES) }
+    document.addEventListener('visibilitychange', back)
+    return () => document.removeEventListener('visibilitychange', back)
+  }, [checkedAt])
+
   const more = () => {
     if (shown < (games?.length ?? 0)) { setShown(shown + PAGE); return }
     void attempt('games', async () => {
@@ -112,9 +148,21 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
         <form className="row" onSubmit={(e) => { e.preventDefault(); (document.activeElement as HTMLElement)?.blur(); if (user.trim()) void loadGames(user.trim()) }}>
           <input value={user} onChange={(e) => setUser(e.target.value)} placeholder="Tu usuario" aria-label="Usuario de chess.com"
             autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="search" />
-          <button className="primary" disabled={!user.trim() || busy === 'games'}>{games ? 'Actualizar' : 'Ver partidas'}</button>
+          <button className="primary" disabled={!user.trim() || busy === 'games'}>{busy === 'games' && games ? 'Mirando…' : games ? 'Actualizar' : 'Ver partidas'}</button>
         </form>
         {busy === 'games' && !games && <p className="muted">Cargando partidas…</p>}
+        {games && check && (
+          <div className="checked" role="status">
+            <p>
+              <b>{!check.fresh ? (check.fresh === 0 ? 'Sin partidas nuevas' : 'Al día') : check.fresh === 1 ? '1 partida nueva' : `${check.fresh} partidas nuevas`}</b>
+              {' · '}{clock(check.at)}
+            </p>
+            {check.fresh === 0 && <>
+              <p>chess.com puede tardar unos minutos en publicar una partida recién acabada.{check.left > 0 && ' Sigo mirando y aparecerá aquí sola.'} Si no quieres esperar, copia allí su PGN y pégalo.</p>
+              <button className="ghost" type="button" onClick={paste}><Icon name="paste" /> Pegar el PGN</button>
+            </>}
+          </div>
+        )}
         {games && (
           <ul className="games">
             {games.slice(0, shown).map((g) => <li key={g.url}><GameRow game={g} user={settings.user} onClick={() => onPgn(g.pgn)} /></li>)}
@@ -185,6 +233,16 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
   )
 }
 
+const clock = (ms: number) => new Date(ms).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })
+/** Las de hoy llevan la hora, para reconocer la que se acaba de jugar. */
+const ended = (ms: number) => new Date(ms).toDateString() === new Date().toDateString()
+  ? `hoy ${clock(ms)}` : new Date(ms).toLocaleDateString('es', { day: 'numeric', month: 'short' })
+const countNew = (list: RemoteGame[], before: RemoteGame[]) => {
+  const have = new Set(before.map((g) => g.url))
+  const last = before[0]?.endTime ?? 0
+  return list.filter((g) => !have.has(g.url) && g.endTime >= last).length
+}
+
 function GameRow({ game, user, onClick }: { game: RemoteGame; user: string; onClick: () => void }) {
   const me = game.black.name.toLowerCase() === user.toLowerCase() ? 'black' : 'white'
   const rival = me === 'white' ? game.black : game.white
@@ -195,7 +253,7 @@ function GameRow({ game, user, onClick }: { game: RemoteGame; user: string; onCl
     <button className="game" onClick={onClick}>
       <span className={`side ${me}`} aria-label={me === 'white' ? 'Con blancas' : 'Con negras'} />
       <span className="names">{rival.name} <small>{rival.rating}</small></span>
-      <span className="when">{TIME[game.timeClass] ?? game.timeClass} · {new Date(game.endTime * 1000).toLocaleDateString('es', { day: 'numeric', month: 'short' })}</span>
+      <span className="when">{TIME[game.timeClass] ?? game.timeClass} · {ended(game.endTime * 1000)}</span>
       <span className={`outcome ${outcome}`}>{label}</span>
     </button>
   )

@@ -59,6 +59,9 @@ input, textarea {
 textarea { resize: vertical; }
 .problem, .notice { border-radius: 12px; padding: 12px 14px; background: #4a2a2a; }
 .notice { background: var(--raise); }
+.checked { display: grid; gap: 8px; color: var(--soft); font-size: .92rem; }
+.checked b { color: var(--ink); }
+.checked button { justify-self: start; }
 .games { display: grid; gap: 6px; }
 .games > li { min-width: 0; }
 .game {

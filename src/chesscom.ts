@@ -45,7 +45,8 @@ class NotFound extends Error {}
 async function getJson(url: string) {
   let res: Response
   try {
-    res = await fetch(url)
+    // Sin la caché del navegador: al actualizar se quiere lo último que tenga chess.com.
+    res = await fetch(url, { cache: 'no-store' })
   } catch {
     throw new Error('No hay conexión con chess.com. Prueba de nuevo o pega el PGN.')
   }
@@ -55,10 +56,19 @@ async function getJson(url: string) {
   return res.json()
 }
 
-export async function archives(user: string): Promise<string[]> {
+const gamesUrl = (user: string) => `https://api.chess.com/pub/player/${encodeURIComponent(user.trim().toLowerCase())}/games`
+
+/** Dirección del mes en curso. */
+export const currentMonth = (user: string, now = new Date()) =>
+  `${gamesUrl(user)}/${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, '0')}`
+
+/** Meses con partidas, del más reciente al más antiguo. El mes en curso va siempre: la lista de chess.com puede ir atrasada. */
+export async function archives(user: string, now = new Date()): Promise<string[]> {
   try {
-    const data = await getJson(`https://api.chess.com/pub/player/${encodeURIComponent(user.trim().toLowerCase())}/games/archives`)
-    return (data.archives as string[]).reverse()
+    const data = await getJson(`${gamesUrl(user)}/archives`)
+    const list = (data.archives as string[]).reverse()
+    const month = currentMonth(user, now)
+    return list.some((u) => u.slice(-8) >= month.slice(-8)) ? list : [month, ...list]
   } catch (e) {
     if (e instanceof NotFound) throw new Error(`No existe el usuario «${user}» en chess.com.`)
     throw e
@@ -66,7 +76,11 @@ export async function archives(user: string): Promise<string[]> {
 }
 
 export async function monthGames(url: string): Promise<RemoteGame[]> {
-  const data = await getJson(url)
+  let data
+  try { data = await getJson(url) } catch (e) {
+    if (e instanceof NotFound) return [] // un mes que aún no tiene partidas
+    throw e
+  }
   return (data.games as any[])
     .filter((g) => g.rules === 'chess' && g.pgn)
     .map((g) => ({
@@ -93,7 +107,7 @@ export async function findByLink(id: string, names: string[], months = 12): Prom
       if (hit) return hit.pgn
     }
   }
-  throw new Error('No encuentro esa partida en el historial público. Si acaba de terminar, espera un minuto; si no, copia el PGN y pégalo.')
+  throw new Error('No encuentro esa partida en el historial público. Si acaba de terminar, chess.com tarda unos minutos en publicarla: copia el PGN y pégalo.')
 }
 
 export async function lichessPgn(id: string): Promise<string> {
