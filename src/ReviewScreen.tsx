@@ -237,9 +237,9 @@ export function ReviewScreen({ game, review, level, engine, redo, notice, onLeve
       <div className="table">
         <div className="winbar" data-flipped={flipped} aria-label={`Blancas ${white} %, negras ${100 - white} %`} role="img">
           <div className="fill" style={{ '--win': `${win}%` } as React.CSSProperties} />
-          <span className="pw">{white}%</span>
+          <span className="pw">{white}%<span className="who"> {headers.White ?? 'Blancas'}</span></span>
           <span className="score">{cp(evaluation)}</span>
-          <span className="pb">{100 - white}%</span>
+          <span className="pb"><span className="who">{headers.Black ?? 'Negras'} </span>{100 - white}%</span>
         </div>
         {player(top)}
         <Board fen={fen} flipped={flipped} last={step && { from: step.move.from, to: step.move.to }} cls={r?.cls} arrows={arrows} onMove={onMove} />

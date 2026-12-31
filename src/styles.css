@@ -9,6 +9,10 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; overscroll-behavior-y: none; }
+/* Instalada en iPhone, iOS arranca la página más corta que la pantalla y deja una franja vacía
+   abajo. Con la raíz en 100vh la estira; con 100dvh o 100 % se queda corta.
+   https://github.com/LivingSparks10/ios-pwa-status-bar-gap */
+@media (display-mode: standalone), (display-mode: fullscreen) { html, body { height: 100vh; } }
 h1, h2, p, ul, ol { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
 button, input, textarea { font: inherit; color: inherit; }
@@ -126,8 +130,9 @@ progress::-moz-progress-bar { background: var(--accent); }
 
 /* ---------- Revisión: móvil ---------- */
 .review {
-  /* Fija: si la página pudiera moverse, Safari cambiaría de altura y la barra bailaría. */
-  position: fixed; inset: 0; height: 100dvh; touch-action: manipulation; user-select: none; -webkit-user-select: none; display: grid; overflow: hidden;
+  /* Fija: si la página pudiera moverse, Safari cambiaría de altura y la barra bailaría.
+     Las medidas de dentro salen de esta caja (cqh), no de la ventana. */
+  position: fixed; inset: 0; container-type: size; touch-action: manipulation; user-select: none; -webkit-user-select: none; display: grid; overflow: hidden;
   grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr);
   padding-top: env(safe-area-inset-top);
 }
@@ -137,7 +142,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .tabs { flex: 1; display: flex; justify-content: center; gap: 4px; }
 .tabs button { min-height: 40px; color: var(--soft); font-weight: 600; }
 .tabs [aria-selected=true] { color: var(--ink); background: var(--raise); }
-.table { --board: min(100vw, 100dvh - 352px); width: var(--board); margin: 0 auto; container-type: inline-size; }
+.table { --board: min(100cqw, 100cqh - 406px); width: var(--board); margin: 0 auto; container-type: inline-size; }
 .player { display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; font-size: .86rem; }
 .player .names { flex: 1; }
 .clock { font-variant-numeric: tabular-nums; color: var(--soft); }
@@ -145,6 +150,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .winbar .fill { position: absolute; inset: 0; background: #f4f1e6; clip-path: inset(0 calc(100% - var(--win)) 0 0); transition: clip-path .35s ease-out; }
 .winbar span { position: absolute; top: 50%; transform: translateY(-50%); }
 .winbar .pw, .winbar .pb, .winbar .score { mix-blend-mode: difference; color: #fff; }
+.winbar .who { display: none; position: static; transform: none; font-weight: 600; }
 .winbar .pw { left: 10px; } .winbar .pb { right: 10px; }
 .winbar .score { left: 50%; transform: translate(-50%, -50%); opacity: .75; }
 .panel { min-height: 0; display: flex; flex-direction: column; }
@@ -155,11 +161,15 @@ progress::-moz-progress-bar { background: var(--accent); }
 .coach, .coach-line { display: flex; gap: 10px; align-items: flex-start; }
 .owl { flex: none; }
 .bubble { background: #f6f3ea; color: #20302a; border-radius: 4px 14px 14px 14px; padding: 9px 13px; flex: 1; min-width: 0; font-size: .95rem; line-height: 1.38; }
-.coach { order: 2; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 12px 4px; }
+.coach {
+  order: 2; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 7px 12px 10px;
+  /* Se desvanece por abajo cuando hay más texto. */
+  mask-image: linear-gradient(#000 calc(100% - 11px), #0000);
+}
 .coach .owl { width: 40px; height: 40px; }
 .verdict { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; font-weight: 700; }
 .drop { margin-left: auto; white-space: nowrap; font-size: .86rem; color: #b3322f; font-variant-numeric: tabular-nums; }
-.moved { color: #5a6963; font-size: .86rem; }
+.moved { color: #4d5b55; font-size: .9rem; }
 .actions { display: flex; gap: 8px; }
 .panel > .actions { display: none; }
 .actions button { flex: 1; min-height: 40px; padding: 0 6px; font-size: .86rem; gap: 4px; }
@@ -180,8 +190,8 @@ progress::-moz-progress-bar { background: var(--accent); }
 .graph i { position: absolute; width: 8px; height: 8px; margin: -4px; border-radius: 50%; box-shadow: 0 0 0 1.5px #1d2321; pointer-events: none; }
 .graph i.now { width: 12px; height: 12px; margin: -6px; }
 .controls {
-  display: grid; grid-template-columns: minmax(0, 3.4fr) minmax(0, 1.4fr) minmax(0, 1.8fr); gap: 8px; height: calc(62px + env(safe-area-inset-bottom));
-  padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+  display: grid; grid-template-columns: minmax(0, 3.4fr) minmax(0, 1.4fr) minmax(0, 1.8fr); gap: 8px; height: calc(56px + var(--foot)); --foot: max(6px, env(safe-area-inset-bottom) - 14px);
+  padding: 6px 12px var(--foot);
 }
 .controls button { height: 50px; min-height: 0; min-width: 0; }
 .controls .actions button { font-size: .82rem; padding: 0 2px; }
@@ -240,7 +250,7 @@ progress::-moz-progress-bar { background: var(--accent); }
   }
   .topbar { grid-area: 1 / 2; background: var(--card); border-radius: 14px 14px 0 0; padding: 6px; }
   .table, .review[data-tab=report] .table {
-    --board: min(100dvh - 88px, 100vw - 450px);
+    --board: min(100cqh - 64px, 100cqw - 420px);
     grid-area: 1 / 1 / 4; align-self: center; display: grid; width: auto; margin: 0; container-type: normal;
     grid-template: 32px var(--board) 32px / 34px var(--board); column-gap: 8px;
   }
@@ -257,7 +267,7 @@ progress::-moz-progress-bar { background: var(--accent); }
   .panel { grid-area: 2 / 2; background: var(--card); }
   .controls, .review[data-tab=report] .controls { grid-area: 3 / 2; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.4fr) minmax(0, 1fr); height: auto; background: var(--card); border-radius: 0 0 14px 14px; padding: 10px 12px 12px; }
   .review[data-tab=report] .report { padding-bottom: 16px; }
-  .coach { order: 1; flex: 0 0 auto; max-height: 60%; padding: 10px 14px; }
+  .coach { mask-image: none; order: 1; flex: 0 0 auto; max-height: 60%; padding: 10px 14px; }
   .coach .owl { width: 52px; height: 52px; }
   .panel > .actions { display: flex; order: 2; padding: 0 14px 10px; }
   .controls .actions, .strip > .end { display: none; }
@@ -276,17 +286,32 @@ progress::-moz-progress-bar { background: var(--accent); }
   .panel > .graph { display: block; order: 4; flex: none; height: 60px; margin: 8px 14px 0; }
 }
 @media (orientation: landscape) and (max-height: 520px) {
-  .table, .review[data-tab=report] .table { --board: calc(100dvh - 72px - env(safe-area-inset-bottom)); }
+  .table, .review[data-tab=report] .table { --board: calc(100cqh - 64px); }
   .review, .review[data-tab=report] { padding-top: 3px; padding-bottom: calc(3px + env(safe-area-inset-bottom)); }
   .panel > .graph, .strip { display: none; }
   .coach { flex: 1; max-height: none; }
 }
 /* Tablet en vertical */
 @media (min-width: 600px) and (max-width: 899px) and (min-height: 521px) {
-  .table { --board: min(100vw - 48px, 100dvh - 500px); }
+  .table { --board: min(100cqw - 48px, 100cqh - 500px); }
   .bubble { font-size: 1.05rem; }
   .panel > .graph { display: block; order: 4; margin: 4px 12px 8px; }
   .report { max-width: 640px; width: 100%; margin: 0 auto; }
 }
-@media (max-width: 599px) and (max-height: 700px) { .coach .owl { display: none; } .bubble { border-radius: 14px; } }
+/* Teléfono en vertical: el tutor a todo el ancho y con letra de lectura. */
+@media (max-width: 599px) and (orientation: portrait) {
+  .topbar { padding: 0 4px; }
+  .coach { position: relative; }
+  .coach .owl { position: absolute; right: 18px; top: 10px; width: 30px; height: 30px; }
+  .coach .bubble { font-size: 1.0625rem; line-height: 1.32; border-radius: 14px; padding: 8px 13px 9px; }
+  .coach .bubble > p:first-child { padding-right: 32px; }
+  .coach .moved { font-size: .95rem; }
+}
+/* Safari con sus barras: los nombres pasan a la barra de probabilidad y dejan sitio al tutor. */
+@container (max-width: 599px) and (max-height: 739px) and (orientation: portrait) {
+  .table { --board: min(100cqw, 100cqh - 342px); }
+  .player { display: none; }
+  .winbar { height: 26px; font-size: .84rem; }
+  .winbar .who { display: inline-block; max-width: 25cqw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; margin: 0 5px; font-size: .78rem; }
+}
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
