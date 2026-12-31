@@ -63,10 +63,9 @@ export function CoachText({ text }: { text: string }): ReactNode {
 }
 
 const ICONS = {
+  arrow: 'M5 19L18 6M9 6h9v9', options: 'M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5v5M8 14.5v5',
   prev: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', first: 'M18 5l-7 7 7 7M7 5v14', last: 'M6 5l7 7-7 7M17 5v14',
   flip: 'M7 4v15M7 4L3.5 7.500M7 4l3.5 3.500M17 20V5M17 20l-3.5-3.500M17 20l3.5-3.5',
-  voice: 'M4 9.500v5h3.500L12 18.500v-13L7.5 9.500zM15.5 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11',
-  mute: 'M4 9.500v5h3.500L12 18.500v-13L7.5 9.500zM16 9.500l5 5M21 9.500l-5 5',
   back: 'M10 5l-7 7 7 7M3 12h18', star: 'M12 4l2.4 5 5.6.7-4.1 3.8 1.1 5.5-5-2.8-5 2.8 1.1-5.500L4 9.7 9.6 9z',
   retry: 'M4 12a8 8 0 1 0 2.5-5.800M4 4v4.500h4.5', paste: 'M9 4h6v3H9zM9 5.500H6V20h12V5.500h-3',
   file: 'M6 3h8l4 4v14H6zM14 3v4h4', report: 'M5 20V10M12 20V4M19 20v-7', close: 'M6 6l12 12M18 6L6 18',

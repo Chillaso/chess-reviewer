@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { archives, findByLink, lichessPgn, monthGames, parseShared, type RemoteGame } from './chesscom'
 import { splitPgn } from './game'
-import { LEVELS, loadSaved, type Level, type Saved, type Settings } from './store'
+import { LevelPicker } from './Options'
+import { loadSaved, type Saved, type Settings } from './store'
 import { Coach, Icon } from './ui'
 
 interface Props {
@@ -165,12 +166,13 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
 
         <section className="card">
           <h2>Análisis</h2>
-          <div className="segments" role="radiogroup" aria-label="Profundidad del análisis">
-            {(Object.keys(LEVELS) as Level[]).map((l) => (
-              <button key={l} role="radio" aria-checked={settings.level === l} onClick={() => onSettings({ ...settings, level: l })}>{LEVELS[l].label}</button>
-            ))}
+          <LevelPicker value={settings.level} onPick={(level) => onSettings({ ...settings, level })} />
+          <p className="muted">Más profundo es más preciso y más lento. También puedes cambiarlo durante la revisión.</p>
+          <div className="segments two" role="radiogroup" aria-label="Motor">
+            <button role="radio" aria-checked={settings.engine === 'full'} onClick={() => onSettings({ ...settings, engine: 'full' })}>Stockfish completo</button>
+            <button role="radio" aria-checked={settings.engine === 'lite'} onClick={() => onSettings({ ...settings, engine: 'lite' })}>Ligero</button>
           </div>
-          <p className="muted">Más profundo es más preciso y más lento. Todo se calcula en tu dispositivo.</p>
+          <p className="muted">El completo es el más fuerte y descarga 99 MB la primera vez. El ligero, 2 MB. Todo se calcula en tu dispositivo.</p>
         </section>
 
         <Help />

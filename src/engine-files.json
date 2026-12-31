@@ -1,0 +1,31 @@
+{
+  "threads": {
+    "script": "stockfish-19.js",
+    "parts": [
+      "stockfish-19.0.wasm",
+      "stockfish-19.1.wasm",
+      "stockfish-19.2.wasm",
+      "stockfish-19.3.wasm",
+      "stockfish-19.4.wasm"
+    ],
+    "bytes": 99076105
+  },
+  "single": {
+    "script": "stockfish-19-single.js",
+    "parts": [
+      "stockfish-19-single.0.wasm",
+      "stockfish-19-single.1.wasm",
+      "stockfish-19-single.2.wasm",
+      "stockfish-19-single.3.wasm",
+      "stockfish-19-single.4.wasm"
+    ],
+    "bytes": 99169054
+  },
+  "lite": {
+    "script": "stockfish-19-lite-single.js",
+    "parts": [
+      "stockfish-19-lite-single.0.wasm"
+    ],
+    "bytes": 1845971
+  }
+}

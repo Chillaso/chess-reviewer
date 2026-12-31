@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Chess } from 'chess.js'
 import type { Color, Game, GameMove, MoveReview, PosEval, Review } from './types'
-import type { Engine } from './engine'
+import { ENGINE_NAME, type EngineKind } from './engine'
 import { judge, terminalEval } from './review'
 import { describeMove, spoken } from './coach'
 import { playUci } from './tactics'
@@ -9,12 +9,29 @@ import { Board, type Arrow } from './Board'
 import { Graph } from './Graph'
 import { Report } from './Report'
 import { CLASS_INFO, ClassIcon, Coach, CoachText, Icon, San } from './ui'
-import type { Settings } from './store'
+import { LEVELS, type Level, type Settings } from './store'
+import { BETTER_ARROW, NEXT_ARROW, Options } from './Options'
+
+export interface Progress { phase: 'download' | 'analysis'; done: number; total: number }
+
+export function progressText({ phase, done, total }: Progress): string {
+  return phase === 'download'
+    ? `Descargando Stockfish, solo la primera vez: ${Math.round(done / 1e6)} de ${Math.round(total / 1e6)} MB.`
+    : `Estoy mirando la partida: ${done} de ${total} posiciones.`
+}
 
 interface Props {
   game: Game
   review: Review
-  engine: () => Engine
+  /** Con qué se hizo la revisión que se está viendo. */
+  level: Level
+  engine: EngineKind
+  /** Análisis nuevo en marcha, mientras se sigue viendo el anterior. */
+  redo: { level: Level; progress: Progress } | null
+  notice: string
+  onLevel: (l: Level) => void
+  onCancel: () => void
+  search: (ucis: string[]) => Promise<PosEval>
   settings: Settings
   onSettings: (s: Settings) => void
   onExit: () => void
@@ -23,6 +40,8 @@ interface Props {
 /** Jugadas probadas fuera de la partida, a partir de la posición `base`. */
 interface Branch { base: number; ucis: string[]; index: number; mode: 'free' | 'line' | 'retry' }
 interface Step { move: GameMove; eval?: PosEval; review?: MoveReview }
+
+const NONE: Record<string, PosEval> = {}
 
 const cp = (e?: PosEval) => {
   const l = e?.lines[0]
@@ -36,7 +55,7 @@ const clock = (s: number) => {
   return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(sec).padStart(2, '0')}`
 }
 
-export function ReviewScreen({ game, review, engine, settings, onSettings, onExit }: Props) {
+export function ReviewScreen({ game, review, level, engine, redo, notice, onLevel, onCancel, search, settings, onSettings, onExit }: Props) {
   const { headers, moves } = game
   const me: Color = settings.user && headers.Black?.toLowerCase() === settings.user.toLowerCase() ? 'b' : 'w'
   const [tab, setTab] = useState<'report' | 'moves'>('report')
@@ -44,7 +63,10 @@ export function ReviewScreen({ game, review, engine, settings, onSettings, onExi
   const [flipped, setFlipped] = useState(me === 'b')
   const [showBest, setShowBest] = useState(false)
   const [branch, setBranch] = useState<Branch | null>(null)
-  const [found, setFound] = useState<Record<string, PosEval>>({})
+  const [options, setOptions] = useState(false)
+  // Lo analizado fuera de la partida solo vale para la revisión (el nivel) con que se hizo.
+  const [cache, setCache] = useState<{ review: Review; evals: Record<string, PosEval> }>({ review, evals: {} })
+  const found = cache.review === review ? cache.evals : NONE
 
   const steps = useMemo<Step[]>(() => {
     if (!branch) return []
@@ -84,11 +106,11 @@ export function ReviewScreen({ game, review, engine, settings, onSettings, onExi
     let live = true
     const upto = steps.findIndex((s) => s.move.fenAfter === pendingFen) + 1
     const ucis = [...moves.slice(0, branch.base).map((m) => m.uci), ...branch.ucis.slice(0, upto)]
-    engine().search(game.startFen, ucis, { nodes: 400_000 }).then((e) => {
-      if (live) setFound((f) => ({ ...f, [pendingFen]: e }))
+    search(ucis).then((e) => {
+      if (live) setCache((c) => ({ review, evals: { ...(c.review === review ? c.evals : {}), [pendingFen]: e } }))
     }, () => {})
     return () => { live = false }
-  }, [pendingFen])
+  }, [pendingFen, review])
 
   const go = useCallback((target: number) => {
     setBranch(null)
@@ -120,7 +142,7 @@ export function ReviewScreen({ game, review, engine, settings, onSettings, onExi
   keys.current = { next, prev, go, leave, branch }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (/INPUT|TEXTAREA/.test((e.target as HTMLElement).tagName) || e.metaKey || e.ctrlKey || e.altKey) return
+      if ((e.target as HTMLElement).closest('input, textarea, dialog') || e.metaKey || e.ctrlKey || e.altKey) return
       const k = keys.current
       const act: Record<string, () => void> = {
         ArrowRight: k.next, ArrowLeft: k.prev, Home: () => k.go(0), ArrowUp: () => k.go(0),
@@ -148,8 +170,14 @@ export function ReviewScreen({ game, review, engine, settings, onSettings, onExi
 
   const isBest = !!r && r.bestUci === step!.move.uci
   const wrong = !!r && ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(r.cls)
+  // Al reintentar no se dibuja ninguna flecha: sería dar la respuesta.
+  const hints = settings.arrows && branch?.mode !== 'retry'
   const arrows: Arrow[] = []
-  if (showBest && r?.bestUci) arrows.push({ from: r.bestUci.slice(0, 2), to: r.bestUci.slice(2, 4), color: '#5fae7b' })
+  const nextUci = evaluation?.lines[0]?.pv[0]
+  if (hints && settings.arrowNext && nextUci) arrows.push({ from: nextUci.slice(0, 2), to: nextUci.slice(2, 4), color: NEXT_ARROW })
+  if (((hints && settings.arrowBetter) || showBest) && r?.bestUci && !isBest && r.cls !== 'forced') {
+    arrows.push({ from: r.bestUci.slice(0, 2), to: r.bestUci.slice(2, 4), color: BETTER_ARROW })
+  }
 
   const bestLine = () => {
     const base = ply - 1
@@ -199,8 +227,9 @@ export function ReviewScreen({ game, review, engine, settings, onSettings, onExi
           <button role="tab" aria-selected={tab === 'moves'} onClick={() => setTab('moves')}>Jugadas</button>
         </nav>
         <button className="icon" onClick={() => setFlipped(!flipped)} aria-label="Girar el tablero"><Icon name="flip" /></button>
-        <button className="icon" aria-pressed={settings.voice} aria-label="Leer en voz alta"
-          onClick={() => onSettings({ ...settings, voice: !settings.voice })}><Icon name={settings.voice ? 'voice' : 'mute'} /></button>
+        <button className="icon" aria-pressed={settings.arrows} aria-label="Flechas de la mejor jugada"
+          onClick={() => onSettings({ ...settings, arrows: !settings.arrows })}><Icon name="arrow" /></button>
+        <button className="icon" aria-label="Opciones de la revisión" aria-haspopup="dialog" onClick={() => setOptions(true)}><Icon name="options" /></button>
       </header>
 
       <div className="table">
@@ -216,6 +245,14 @@ export function ReviewScreen({ game, review, engine, settings, onSettings, onExi
       </div>
 
       <aside className="panel">
+        {redo && (
+          <div className="redo" role="status">
+            <span>{redo.progress.phase === 'download' ? progressText(redo.progress) : `Nivel ${LEVELS[redo.level].label}: ${redo.progress.done} de ${redo.progress.total}`}</span>
+            <button onClick={onCancel}>Cancelar</button>
+            <progress value={redo.progress.done} max={redo.progress.total} />
+          </div>
+        )}
+        {notice && !redo && <p className="redo" role="status">{notice}</p>}
         {tab === 'report'
           ? <Report game={game} review={review} me={me} ply={basePly} onSelect={go} onStart={() => { setTab('moves'); go(1) }} />
           : (
@@ -251,6 +288,11 @@ export function ReviewScreen({ game, review, engine, settings, onSettings, onExi
             </>
           )}
       </aside>
+
+      {options && (
+        <Options settings={settings} level={redo?.level ?? level} engineName={ENGINE_NAME[engine]} outdated={engine !== settings.engine}
+          onSettings={onSettings} onLevel={(l) => { setOptions(false); onLevel(l) }} onClose={() => setOptions(false)} />
+      )}
 
       <footer className="controls">
         {tab === 'moves' && actions}
