@@ -16,7 +16,8 @@ interface Props {
 
 const TIME: Record<string, string> = { bullet: 'Bala', blitz: 'Blitz', rapid: 'Rápida', daily: 'Diaria' }
 const DRAWS = ['agreed', 'repetition', 'stalemate', 'insufficient', '50move', 'timevsinsufficient']
-const PAGE = 20
+const FIRST = 5
+const MORE = 10
 const RETRY = 30_000
 const RETRIES = 10
 
@@ -24,7 +25,7 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
   const [user, setUser] = useState(settings.user)
   const [months, setMonths] = useState<string[]>([])
   const [games, setGames] = useState<RemoteGame[] | null>(null)
-  const [shown, setShown] = useState(PAGE)
+  const [shown, setShown] = useState(FIRST)
   const [text, setText] = useState('')
   const [several, setSeveral] = useState<string[]>([])
   const [busy, setBusy] = useState('')
@@ -45,14 +46,16 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
   const loadGames = (name: string) => attempt('games', async () => {
     const id = ++request.current
     const rest = await archives(name)
-    const list: RemoteGame[] = []
-    while (rest.length && list.length < PAGE) list.push(...await monthGames(rest.shift()!))
-    if (id !== request.current) return
     const same = games && name.toLowerCase() === settings.user.toLowerCase()
+    // Al actualizar no se pliega lo que ya estaba abierto.
+    const want = same ? shown : FIRST
+    const list: RemoteGame[] = []
+    while (rest.length && list.length < want) list.push(...await monthGames(rest.shift()!))
+    if (id !== request.current) return
     const fresh = same ? countNew(list, games) : null
     setMonths(rest)
     setGames(list)
-    setShown(PAGE)
+    setShown(want)
     // Solo se sigue mirando si se ha pedido actualizar y no había nada nuevo.
     setCheck({ at: Date.now(), fresh, left: fresh === 0 ? RETRIES : 0 })
     onSettings({ ...settings, user: name })
@@ -85,16 +88,18 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
     return () => document.removeEventListener('visibilitychange', back)
   }, [checkedAt])
 
-  const more = () => {
-    if (shown < (games?.length ?? 0)) { setShown(shown + PAGE); return }
-    void attempt('games', async () => {
-      const [next, ...rest] = months
-      const older = await monthGames(next)
-      setGames((g) => [...(g ?? []), ...older])
-      setMonths(rest)
-      setShown((n) => n + PAGE)
-    })
-  }
+  const more = () => attempt('games', async () => {
+    const id = request.current
+    const want = shown + MORE
+    const rest = [...months]
+    const older: RemoteGame[] = []
+    // Si no bastan las descargadas, sigue con los meses anteriores.
+    while (rest.length && (games?.length ?? 0) + older.length < want) older.push(...await monthGames(rest.shift()!))
+    if (id !== request.current) return
+    if (older.length) setGames((g) => [...(g ?? []), ...older])
+    setMonths(rest)
+    setShown(want)
+  })
 
   const open = (raw: string) => attempt('open', async () => {
     const s = parseShared(raw)
@@ -170,7 +175,7 @@ export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Pr
           </ul>
         )}
         {games && (shown < games.length || months.length > 0) && (
-          <button className="ghost wide" onClick={more} disabled={busy === 'games'}>{busy === 'games' ? 'Cargando…' : 'Ver más'}</button>
+          <button className="ghost wide" onClick={() => void more()} disabled={busy === 'games'}>{busy === 'games' ? 'Cargando…' : 'Ver más'}</button>
         )}
       </section>
 
