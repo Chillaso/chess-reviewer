@@ -1,0 +1,305 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Chess } from 'chess.js'
+import type { Color, Game, GameMove, MoveReview, PosEval, Review } from './types'
+import type { Engine } from './engine'
+import { judge, terminalEval } from './review'
+import { describeMove, spoken } from './coach'
+import { playUci } from './tactics'
+import { Board, type Arrow } from './Board'
+import { Graph } from './Graph'
+import { Report } from './Report'
+import { CLASS_INFO, ClassIcon, Coach, CoachText, Icon, San } from './ui'
+import type { Settings } from './store'
+
+interface Props {
+  game: Game
+  review: Review
+  engine: () => Engine
+  settings: Settings
+  onSettings: (s: Settings) => void
+  onExit: () => void
+}
+
+/** Jugadas probadas fuera de la partida, a partir de la posición `base`. */
+interface Branch { base: number; ucis: string[]; index: number; mode: 'free' | 'line' | 'retry' }
+interface Step { move: GameMove; eval?: PosEval; review?: MoveReview }
+
+const cp = (e?: PosEval) => {
+  const l = e?.lines[0]
+  if (e?.terminal === 'mate') return '#'
+  if (!l) return e ? '0,0' : '…'
+  if (l.mate !== undefined) return `${l.mate < 0 ? '−' : ''}M${Math.abs(l.mate)}`
+  return `${l.cp! < 0 ? '−' : '+'}${(Math.abs(l.cp!) / 100).toLocaleString('es', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`
+}
+const clock = (s: number) => {
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.floor(s % 60)
+  return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(sec).padStart(2, '0')}`
+}
+
+export function ReviewScreen({ game, review, engine, settings, onSettings, onExit }: Props) {
+  const { headers, moves } = game
+  const me: Color = settings.user && headers.Black?.toLowerCase() === settings.user.toLowerCase() ? 'b' : 'w'
+  const [tab, setTab] = useState<'report' | 'moves'>('report')
+  const [ply, setPly] = useState(0)
+  const [flipped, setFlipped] = useState(me === 'b')
+  const [showBest, setShowBest] = useState(false)
+  const [branch, setBranch] = useState<Branch | null>(null)
+  const [found, setFound] = useState<Record<string, PosEval>>({})
+
+  const steps = useMemo<Step[]>(() => {
+    if (!branch) return []
+    const ch = new Chess(branch.base ? moves[branch.base - 1].fenAfter : game.startFen)
+    let before: PosEval | undefined = review.evals[branch.base]
+    let previous = branch.base ? { move: moves[branch.base - 1], cls: review.moves[branch.base - 1].cls } : undefined
+    return branch.ucis.flatMap((uci) => {
+      const m = playUci(ch, uci)
+      if (!m) return []
+      const move: GameMove = {
+        san: m.san, uci: m.lan, from: m.from, to: m.to, color: m.color, piece: m.piece, captured: m.captured,
+        promotion: m.promotion, fenBefore: m.before, fenAfter: m.after,
+      }
+      const after: PosEval | undefined = found[m.after] ?? terminalEval(m.after) ?? undefined
+      const r = before && after ? judge({ move, before, after, previous }) : undefined
+      previous = r && { move, cls: r.cls }
+      before = after
+      return [{ move, eval: after, review: r }]
+    })
+  }, [branch, found, game, review])
+
+  const step: Step | undefined = branch
+    ? steps[branch.index - 1]
+    : ply ? { move: moves[ply - 1], eval: review.evals[ply], review: review.moves[ply - 1] } : undefined
+  const basePly = branch ? branch.base : ply
+  const fen = step?.move.fenAfter ?? (basePly ? moves[basePly - 1].fenAfter : game.startFen)
+  const evaluation = step ? step.eval : review.evals[basePly]
+  const lastWin = useRef(50)
+  if (evaluation) lastWin.current = evaluation.win
+  const win = lastWin.current
+
+  // Las posiciones que no son de la partida se analizan al llegar a ellas, en orden.
+  const pending = branch ? steps.slice(0, branch.index).find((s) => !s.eval) : undefined
+  const pendingFen = pending?.move.fenAfter
+  useEffect(() => {
+    if (!pendingFen || !branch) return
+    let live = true
+    const upto = steps.findIndex((s) => s.move.fenAfter === pendingFen) + 1
+    const ucis = [...moves.slice(0, branch.base).map((m) => m.uci), ...branch.ucis.slice(0, upto)]
+    engine().search(game.startFen, ucis, { nodes: 400_000 }).then((e) => {
+      if (live) setFound((f) => ({ ...f, [pendingFen]: e }))
+    }, () => {})
+    return () => { live = false }
+  }, [pendingFen])
+
+  const go = useCallback((target: number) => {
+    setBranch(null)
+    setShowBest(false)
+    setPly(Math.max(0, Math.min(moves.length, target)))
+  }, [moves.length])
+  const next = () => {
+    if (!branch) go(ply + 1)
+    else if (branch.index < branch.ucis.length) setBranch({ ...branch, index: branch.index + 1 })
+  }
+  const prev = () => {
+    if (!branch) go(ply - 1)
+    else if (branch.index > 0 && !(branch.index === 1 && branch.mode !== 'retry')) setBranch({ ...branch, index: branch.index - 1 })
+    else leave()
+  }
+  /** Vuelve a la jugada de la partida desde la que se salió. */
+  const origin = useRef(0)
+  const leave = () => { setBranch(null); setShowBest(false); setPly(origin.current) }
+  const enter = (b: Branch) => { origin.current = ply; setTab('moves'); setShowBest(false); setBranch(b) }
+
+  const onMove = (uci: string) => {
+    if (branch) {
+      setBranch({ ...branch, mode: branch.mode === 'line' ? 'free' : branch.mode, ucis: [...branch.ucis.slice(0, branch.index), uci], index: branch.index + 1 })
+    } else if (moves[ply]?.uci === uci) { setTab('moves'); go(ply + 1) }
+    else enter({ base: ply, ucis: [uci], index: 1, mode: 'free' })
+  }
+
+  const keys = useRef({ next, prev, go, leave, branch })
+  keys.current = { next, prev, go, leave, branch }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (/INPUT|TEXTAREA/.test((e.target as HTMLElement).tagName) || e.metaKey || e.ctrlKey || e.altKey) return
+      const k = keys.current
+      const act: Record<string, () => void> = {
+        ArrowRight: k.next, ArrowLeft: k.prev, Home: () => k.go(0), ArrowUp: () => k.go(0),
+        End: () => k.go(moves.length), ArrowDown: () => k.go(moves.length), f: () => setFlipped((v) => !v),
+        Escape: () => { if (k.branch) k.leave() },
+      }
+      if (act[e.key]) { e.preventDefault(); act[e.key]() }
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [moves.length])
+
+  const r = step?.review
+  const text = r?.text ?? ''
+  useEffect(() => {
+    if (!('speechSynthesis' in window)) return
+    speechSynthesis.cancel()
+    if (!settings.voice || tab !== 'moves' || !step || !r) return
+    const u = new SpeechSynthesisUtterance(`${describeMove(step.move)}. ${CLASS_INFO[r.cls].label}. ${spoken(text)}`)
+    u.lang = 'es-ES'
+    u.voice = speechSynthesis.getVoices().find((v) => v.lang.startsWith('es-ES')) ?? null
+    speechSynthesis.speak(u)
+    return () => speechSynthesis.cancel()
+  }, [settings.voice, fen, text, tab])
+
+  const isBest = !!r && r.bestUci === step!.move.uci
+  const wrong = !!r && ['inaccuracy', 'mistake', 'miss', 'blunder'].includes(r.cls)
+  const arrows: Arrow[] = []
+  if (showBest && r?.bestUci) arrows.push({ from: r.bestUci.slice(0, 2), to: r.bestUci.slice(2, 4), color: '#5fae7b' })
+
+  const bestLine = () => {
+    const base = ply - 1
+    enter({ base, ucis: review.evals[base].lines[0].pv.slice(0, 10), index: 1, mode: 'line' })
+  }
+  const retry = () => enter({ base: ply - 1, ucis: [], index: 0, mode: 'retry' })
+
+  const player = (c: Color) => {
+    const name = headers[c === 'w' ? 'White' : 'Black'] ?? (c === 'w' ? 'Blancas' : 'Negras')
+    const elo = headers[c === 'w' ? 'WhiteElo' : 'BlackElo']
+    let time: number | undefined
+    for (let i = basePly - 1; i >= 0 && time === undefined; i--) if (moves[i].color === c) time = moves[i].clock
+    return (
+      <div className="player">
+        <span className={`side ${c === 'w' ? 'white' : 'black'}`} />
+        <span className="names">{name} {elo && <small>{elo}</small>}</span>
+        {time !== undefined && <span className="clock">{clock(time)}</span>}
+      </div>
+    )
+  }
+  const actions = (
+    <div className="actions">
+      {branch ? (
+        <>
+          <button className="primary" aria-label="Volver a la partida" onClick={leave}>Volver<span className="long"> a la partida</span></button>
+          {branch.mode === 'retry' && branch.index > 0 && wrong && <button className="ghost" onClick={() => setBranch({ ...branch, ucis: [], index: 0 })}><Icon name="retry" size={18} />Otra vez</button>}
+          {branch.mode === 'line' && branch.index < branch.ucis.length && <button className="ghost" onClick={next}>Seguir la línea</button>}
+          {branch.mode !== 'line' && step && r && !isBest && <button className="ghost" aria-pressed={showBest} onClick={() => setShowBest(!showBest)}><Icon name="star" size={18} />Mejor</button>}
+        </>
+      ) : ply > 0 && !isBest && r?.bestUci && r.cls !== 'forced' ? (
+        <>
+          <button className="ghost" aria-label="Ver la mejor" onClick={bestLine}><Icon name="star" size={18} /><span className="long">Ver la mejor</span><span className="short">Mejor</span></button>
+          {wrong && <button className="ghost" onClick={retry}><Icon name="retry" size={18} />Reintentar</button>}
+        </>
+      ) : null}
+    </div>
+  )
+  const top: Color = flipped ? 'w' : 'b'
+  const white = Math.round(win)
+
+  return (
+    <div className="review" data-tab={tab}>
+      <header className="topbar">
+        <button className="icon" onClick={onExit} aria-label="Volver al inicio"><Icon name="back" /></button>
+        <nav className="tabs" role="tablist">
+          <button role="tab" aria-selected={tab === 'report'} onClick={() => setTab('report')}>Informe</button>
+          <button role="tab" aria-selected={tab === 'moves'} onClick={() => setTab('moves')}>Jugadas</button>
+        </nav>
+        <button className="icon" onClick={() => setFlipped(!flipped)} aria-label="Girar el tablero"><Icon name="flip" /></button>
+        <button className="icon" aria-pressed={settings.voice} aria-label="Leer en voz alta"
+          onClick={() => onSettings({ ...settings, voice: !settings.voice })}><Icon name={settings.voice ? 'voice' : 'mute'} /></button>
+      </header>
+
+      <div className="table">
+        <div className="winbar" data-flipped={flipped} aria-label={`Blancas ${white} %, negras ${100 - white} %`} role="img">
+          <div className="fill" style={{ '--win': `${win}%` } as React.CSSProperties} />
+          <span className="pw">{white}%</span>
+          <span className="score">{cp(evaluation)}</span>
+          <span className="pb">{100 - white}%</span>
+        </div>
+        {player(top)}
+        <Board fen={fen} flipped={flipped} last={step && { from: step.move.from, to: step.move.to }} cls={r?.cls} arrows={arrows} onMove={onMove} />
+        {player(top === 'w' ? 'b' : 'w')}
+      </div>
+
+      <aside className="panel">
+        {tab === 'report'
+          ? <Report game={game} review={review} me={me} ply={basePly} onSelect={go} onStart={() => { setTab('moves'); go(1) }} />
+          : (
+            <>
+              <div className="coach" aria-live="polite" key={fen}>
+                <Coach />
+                <div className="bubble">
+                  {step && r ? (
+                    <>
+                      <p className="verdict" style={{ '--c': CLASS_INFO[r.cls].color } as React.CSSProperties}>
+                        <ClassIcon cls={r.cls} size={22} /><San san={step.move.san} color={step.move.color} /> {CLASS_INFO[r.cls].verdict}
+                        {Math.round(r.loss) >= 2 && <span className="drop" title="Probabilidad de victoria perdida">{`−${Math.round(r.loss)}\u00a0%`}</span>}
+                      </p>
+                      <p className="moved">{describeMove(step.move)}.</p>
+                      <p><CoachText text={text} /></p>
+                    </>
+                  ) : step ? (
+                    <><p className="moved">{describeMove(step.move)}.</p><p>Déjame pensarlo…</p></>
+                  ) : branch?.mode === 'retry' ? (
+                    <p>Juegan las {fen.split(' ')[1] === 'w' ? 'blancas' : 'negras'}. Mueve en el tablero y busca algo mejor que <San san={moves[origin.current - 1].san} color={moves[origin.current - 1].color} />.</p>
+                  ) : (
+                    <p>Posición inicial. Avanza con las flechas, o mueve tú para probar otra idea.</p>
+                  )}
+                </div>
+              </div>
+              {actions}
+              {branch
+                ? <ol className="moves branch">{steps.map((s, i) => (
+                    <li key={i}><MoveButton move={s.move} review={s.review} current={branch.index === i + 1} onClick={() => setBranch({ ...branch, index: i + 1 })} number /></li>
+                  ))}</ol>
+                : <MoveList game={game} review={review} ply={ply} onSelect={go} />}
+              <Graph game={game} review={review} ply={basePly} onSelect={go} />
+            </>
+          )}
+      </aside>
+
+      <footer className="controls">
+        {tab === 'moves' && actions}
+        <button className="end" onClick={() => go(0)} disabled={!branch && ply === 0} aria-label="Principio"><Icon name="first" /></button>
+        <button onClick={prev} disabled={!branch && ply === 0} aria-label="Anterior"><Icon name="prev" size={28} /></button>
+        <button className="go" onClick={() => { if (tab === 'report') setTab('moves'); next() }} aria-label="Siguiente"
+          disabled={branch ? branch.index >= branch.ucis.length : ply === moves.length}><Icon name="next" size={28} /></button>
+        <button className="end" onClick={() => go(moves.length)} disabled={!branch && ply === moves.length} aria-label="Final"><Icon name="last" /></button>
+      </footer>
+    </div>
+  )
+}
+
+function MoveButton({ move, review, current, onClick, number }: { move: GameMove; review?: MoveReview; current: boolean; onClick: () => void; number?: boolean }) {
+  const n = move.fenBefore.split(' ')[5]
+  return (
+    <button className="move" aria-current={current || undefined} onClick={onClick}>
+      {number && <span className="num">{n}{move.color === 'w' ? '.' : '…'}</span>}
+      {review ? <ClassIcon cls={review.cls} size={16} /> : <span className="class-icon" />}
+      <San san={move.san} color={move.color} plain />
+    </button>
+  )
+}
+
+function MoveList({ game, review, ply, onSelect }: { game: Game; review: Review; ply: number; onSelect: (n: number) => void }) {
+  const ref = useRef<HTMLOListElement>(null)
+  useEffect(() => {
+    const list = ref.current
+    const el = list?.querySelector<HTMLElement>('[aria-current]')
+    if (!list) return
+    if (!el) { list.scrollTo({ top: 0, left: 0 }); return }
+    // Solo se desplaza la lista, nunca la página.
+    const a = list.getBoundingClientRect(), b = el.getBoundingClientRect()
+    list.scrollTo({
+      left: list.scrollLeft + b.left - a.left - (a.width - b.width) / 2,
+      top: list.scrollTop + b.top - a.top - (a.height - b.height) / 2,
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
+  }, [ply])
+  const offset = game.moves[0].color === 'b' ? 1 : 0
+  return (
+    <ol className="moves" ref={ref}>
+      {game.moves.map((m, i) => (
+        <li key={i} className={m.color === 'w' ? 'w' : 'b'} style={{ gridRow: Math.floor((i + offset) / 2) + 1 }}>
+          <span className="num">{m.color === 'w' || i === 0 ? `${m.fenBefore.split(' ')[5]}${m.color === 'w' ? '.' : '…'}` : ''}</span>
+          <MoveButton move={m} review={review.moves[i]} current={ply === i + 1} onClick={() => onSelect(i + 1)} />
+        </li>
+      ))}
+    </ol>
+  )
+}
+

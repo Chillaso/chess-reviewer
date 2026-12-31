@@ -1,0 +1,240 @@
+import { useEffect, useRef, useState } from 'react'
+import { archives, findByLink, lichessPgn, monthGames, parseShared, type RemoteGame } from './chesscom'
+import { splitPgn } from './game'
+import { LEVELS, loadSaved, type Level, type Saved, type Settings } from './store'
+import { Coach, Icon } from './ui'
+
+interface Props {
+  settings: Settings
+  onSettings: (s: Settings) => void
+  onPgn: (pgn: string) => void
+  onSaved: (s: Saved) => void
+  shared: string
+  error: string
+}
+
+const TIME: Record<string, string> = { bullet: 'Bala', blitz: 'Blitz', rapid: 'Rápida', daily: 'Diaria' }
+const DRAWS = ['agreed', 'repetition', 'stalemate', 'insufficient', '50move', 'timevsinsufficient']
+const PAGE = 20
+
+export function Home({ settings, onSettings, onPgn, onSaved, shared, error }: Props) {
+  const [user, setUser] = useState(settings.user)
+  const [months, setMonths] = useState<string[]>([])
+  const [games, setGames] = useState<RemoteGame[] | null>(null)
+  const [shown, setShown] = useState(PAGE)
+  const [text, setText] = useState('')
+  const [several, setSeveral] = useState<string[]>([])
+  const [busy, setBusy] = useState('')
+  const [problem, setProblem] = useState(error)
+  const [dropping, setDropping] = useState(false)
+  const [saved] = useState(loadSaved)
+  const file = useRef<HTMLInputElement>(null)
+  const request = useRef(0)
+
+  const attempt = async (label: string, fn: () => Promise<void>) => {
+    setBusy(label)
+    setProblem('')
+    try { await fn() } catch (e) { setProblem((e as Error).message) } finally { setBusy('') }
+  }
+
+  const loadGames = (name: string) => attempt('games', async () => {
+    const id = ++request.current
+    const rest = await archives(name)
+    const list: RemoteGame[] = []
+    while (rest.length && list.length < PAGE) list.push(...await monthGames(rest.shift()!))
+    if (id !== request.current) return
+    setMonths(rest)
+    setGames(list)
+    setShown(PAGE)
+    onSettings({ ...settings, user: name })
+  })
+  const more = () => {
+    if (shown < (games?.length ?? 0)) { setShown(shown + PAGE); return }
+    void attempt('games', async () => {
+      const [next, ...rest] = months
+      const older = await monthGames(next)
+      setGames((g) => [...(g ?? []), ...older])
+      setMonths(rest)
+      setShown((n) => n + PAGE)
+    })
+  }
+
+  const open = (raw: string) => attempt('open', async () => {
+    const s = parseShared(raw)
+    if (s.kind === 'pgn') {
+      if (s.games.length > 1) setSeveral(s.games)
+      else onPgn(s.games[0])
+    } else if (s.kind === 'chesscom') {
+      onPgn(await findByLink(s.id, [...new Set([...s.names, settings.user].filter(Boolean))]))
+    } else if (s.kind === 'lichess') onPgn(await lichessPgn(s.id))
+    else throw new Error('No reconozco una partida en ese texto. Pega el PGN o el enlace que comparte chess.com.')
+  })
+
+  const paste = async () => {
+    let clip = ''
+    try { clip = await navigator.clipboard.readText() } catch {
+      setProblem('El navegador no deja leer el portapapeles. Mantén pulsado el recuadro de abajo y elige Pegar.')
+      return
+    }
+    setText(clip)
+    if (clip.trim()) void open(clip)
+    else setProblem('El portapapeles está vacío.')
+  }
+  const readFile = async (f?: File) => { if (f) void open(await f.text()) }
+
+  const started = useRef(false)
+  useEffect(() => {
+    if (started.current) return
+    started.current = true
+    if (shared) { setText(shared); void open(shared) }
+    else if (settings.user) void loadGames(settings.user)
+  }, [])
+
+  return (
+    <main className={`home${dropping ? ' dropping' : ''}`}
+      onDragOver={(e) => { e.preventDefault(); setDropping(true) }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setDropping(false) }}
+      onDrop={(e) => { e.preventDefault(); setDropping(false); void readFile(e.dataTransfer.files[0]) }}>
+      <header className="hero">
+        <Coach size={64} />
+        <div>
+          <h1>Repaso</h1>
+          <p>Elige una partida y la vemos jugada a jugada.</p>
+        </div>
+      </header>
+
+      {problem && <p className="problem" role="alert">{problem}</p>}
+      {busy === 'open' && <p className="notice" role="status">Buscando la partida…</p>}
+
+      <section className="card">
+        <h2>Tus partidas de chess.com</h2>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); (document.activeElement as HTMLElement)?.blur(); if (user.trim()) void loadGames(user.trim()) }}>
+          <input value={user} onChange={(e) => setUser(e.target.value)} placeholder="Tu usuario" aria-label="Usuario de chess.com"
+            autoCapitalize="none" autoCorrect="off" spellCheck={false} enterKeyHint="search" />
+          <button className="primary" disabled={!user.trim() || busy === 'games'}>{games ? 'Actualizar' : 'Ver partidas'}</button>
+        </form>
+        {busy === 'games' && !games && <p className="muted">Cargando partidas…</p>}
+        {games && (
+          <ul className="games">
+            {games.slice(0, shown).map((g) => <li key={g.url}><GameRow game={g} user={settings.user} onClick={() => onPgn(g.pgn)} /></li>)}
+            {!games.length && <li className="muted">No hay partidas públicas.</li>}
+          </ul>
+        )}
+        {games && (shown < games.length || months.length > 0) && (
+          <button className="ghost wide" onClick={more} disabled={busy === 'games'}>{busy === 'games' ? 'Cargando…' : 'Ver más'}</button>
+        )}
+      </section>
+
+      <div className="stack">
+        <section className="card">
+          <h2>Pegar o abrir</h2>
+          <div className="row">
+            <button className="primary grow" onClick={paste}><Icon name="paste" /> Pegar partida</button>
+            <button className="ghost" onClick={() => file.current?.click()}><Icon name="file" /> Archivo</button>
+            <input ref={file} type="file" accept=".pgn,.txt,text/plain,application/x-chess-pgn" hidden
+              onChange={(e) => { void readFile(e.target.files?.[0]); e.target.value = '' }} />
+          </div>
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} aria-label="PGN o enlace de la partida"
+            placeholder="PGN, o el enlace que comparte chess.com" spellCheck={false} />
+          {text.trim() && <button className="primary wide" disabled={!!busy} onClick={() => void open(text)}>Revisar</button>}
+          {several.length > 0 && (
+            <ul className="games">
+              {several.slice(0, 100).map((pgn, i) => {
+                const h = (k: string) => new RegExp(`\\[${k} "([^"]*)"`).exec(pgn)?.[1] ?? '?'
+                return <li key={i}><button className="game" onClick={() => onPgn(splitPgn(pgn)[0])}><span className="names">{h('White')} – {h('Black')}</span><span className="muted">{h('Result')}</span></button></li>
+              })}
+            </ul>
+          )}
+        </section>
+
+        {saved.length > 0 && (
+          <section className="card">
+            <h2>Ya revisadas</h2>
+            <ul className="games">
+              {saved.slice(0, 6).map((s) => (
+                <li key={s.at}>
+                  <button className="game" onClick={() => onSaved(s)}>
+                    <span className="names">{s.white} – {s.black}</span>
+                    <span className="muted">{s.accuracy.map((a) => a.toFixed(0)).join(' / ')} %</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <section className="card">
+          <h2>Análisis</h2>
+          <div className="segments" role="radiogroup" aria-label="Profundidad del análisis">
+            {(Object.keys(LEVELS) as Level[]).map((l) => (
+              <button key={l} role="radio" aria-checked={settings.level === l} onClick={() => onSettings({ ...settings, level: l })}>{LEVELS[l].label}</button>
+            ))}
+          </div>
+          <p className="muted">Más profundo es más preciso y más lento. Todo se calcula en tu dispositivo.</p>
+        </section>
+
+        <Help />
+      </div>
+      <footer className="legal">
+        No tiene relación con chess.com. Motor <a href="./engine/Copying.txt">Stockfish 19 (GPLv3)</a>, <a href="https://github.com/nmrugg/stockfish.js">código</a>.
+        {' '}Piezas de Colin M.L. Burnett (GPLv2+). Aperturas de lichess (CC0).
+      </footer>
+    </main>
+  )
+}
+
+function GameRow({ game, user, onClick }: { game: RemoteGame; user: string; onClick: () => void }) {
+  const me = game.black.name.toLowerCase() === user.toLowerCase() ? 'black' : 'white'
+  const rival = me === 'white' ? game.black : game.white
+  const res = game[me].result
+  const outcome = res === 'win' ? 'win' : DRAWS.includes(res) ? 'draw' : 'loss'
+  const label = { win: 'Ganada', draw: 'Tablas', loss: 'Perdida' }[outcome]
+  return (
+    <button className="game" onClick={onClick}>
+      <span className={`side ${me}`} aria-label={me === 'white' ? 'Con blancas' : 'Con negras'} />
+      <span className="names">{rival.name} <small>{rival.rating}</small></span>
+      <span className="when">{TIME[game.timeClass] ?? game.timeClass} · {new Date(game.endTime * 1000).toLocaleDateString('es', { day: 'numeric', month: 'short' })}</span>
+      <span className={`outcome ${outcome}`}>{label}</span>
+    </button>
+  )
+}
+
+function Help() {
+  const address = `${location.origin}${location.pathname}#text=`
+  const [copied, setCopied] = useState(false)
+  const standalone = matchMedia('(display-mode: standalone)').matches
+  return (
+    <section className="card help">
+      <h2>Desde el móvil</h2>
+      <details>
+        <summary>Copiar y pegar</summary>
+        <p>En la aplicación de chess.com abre la partida, entra en Compartir y copia el PGN o el enlace. Después toca aquí «Pegar partida».</p>
+      </details>
+      <details>
+        <summary>iPhone: añadirlo al menú Compartir</summary>
+        <p>El iPhone no deja que una web aparezca en ese menú, pero un atajo sí. Se crea una vez:</p>
+        <ol>
+          <li>Abre la aplicación Atajos, crea uno nuevo y llámalo «Repasar».</li>
+          <li>En sus detalles activa «Mostrar en hoja para compartir».</li>
+          <li>Añade la acción «Codificar URL» con la «Entrada del atajo».</li>
+          <li>Añade «Abrir URL» con esta dirección y, pegado detrás, el «Texto codificado de URL»:
+            <button className="copy" onClick={() => { void navigator.clipboard.writeText(address).then(() => setCopied(true)) }}>
+              <code>{address}</code><span>{copied ? 'Copiada' : 'Copiar'}</span>
+            </button>
+          </li>
+        </ol>
+        <p>En chess.com: Compartir, y luego «Repasar». Se abre en Safari.</p>
+      </details>
+      <details>
+        <summary>Android: compartir directamente</summary>
+        <p>Instala la aplicación desde el menú de Chrome y «Repaso» aparecerá en Compartir.</p>
+      </details>
+      {!standalone && (
+        <details>
+          <summary>Instalarla como aplicación</summary>
+          <p>En iPhone o iPad: Safari, Compartir, «Añadir a pantalla de inicio». En ordenador o Android: el icono de instalar del navegador.</p>
+        </details>
+      )}
+    </section>
+  )
+}
